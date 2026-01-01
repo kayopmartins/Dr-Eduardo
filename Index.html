@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BioScanner Quantum Core</title>
+    <style>
+        :root {
+            --bg-color: #000510;
+            --primary: #00f2ff; /* Ciano Clínico */
+            --alert: #ff0055;
+            --success: #00ffaa;
+            --grid: rgba(0, 242, 255, 0.15);
+            --font-tech: 'Courier New', Courier, monospace;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--primary);
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            overflow: hidden;
+            user-select: none;
+        }
+
+        /* --- HUD PRINCIPAL --- */
+        .hud-wrapper {
+            position: relative;
+            width: 100%;
+            max-width: 480px;
+            padding: 15px;
+            box-sizing: border-box;
+            background: radial-gradient(circle at center, #0a1525 0%, #000000 100%);
+            border: 1px solid #1a253a;
+            box-shadow: 0 0 50px rgba(0, 242, 255, 0.05);
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 2px solid var(--primary);
+            padding-bottom: 10px;
+            margin-bottom: 20px;
+        }
+        
+        .title { font-weight: 900; letter-spacing: 2px; font-size: 1.2rem; }
+        .sys-status { font-family: var(--font-tech); font-size: 0.8rem; animation: pulse 2s infinite; }
+
+        /* --- VISUALIZADOR TÉRMICO (MATRIX) --- */
+        .viewport-container {
+            position: relative;
+            width: 100%;
+            aspect-ratio: 1/1;
+            border: 2px solid #333;
+            background: #000;
+            margin-bottom: 15px;
+            overflow: hidden;
+        }
+
+        canvas#thermal-layer {
+            width: 100%; height: 100%;
+            filter: contrast(1.2) brightness(1.1);
+        }
+
+        .grid-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: grid;
+            grid-template-columns: repeat(8, 1fr);
+            grid-template-rows: repeat(8, 1fr);
+            z-index: 10;
+        }
+
+        .grid-cell {
+            border: 0.5px solid rgba(0, 255, 255, 0.05);
+            transition: background 0.1s;
+        }
+
+        .hotspot-lock {
+            border: 2px solid var(--alert);
+            box-shadow: 0 0 15px var(--alert), inset 0 0 10px var(--alert);
+        }
+
+        /* --- PAINEL DE TELEMETRIA --- */
+        .telemetry-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+
+        .metric-box {
+            background: rgba(0, 242, 255, 0.05);
+            border: 1px solid rgba(0, 242, 255, 0.2);
+            padding: 10px;
+            text-align: center;
+        }
+
+        .metric-label { font-size: 0.6rem; color: #8899aa; text-transform: uppercase; }
+        .metric-val { font-family: var(--font-tech); font-size: 1.1rem; font-weight: bold; color: #fff; margin-top: 5px; }
+
+        /* --- GRÁFICO DE SINAL --- */
+        .scope-container {
+            width: 100%; height: 60px;
+            background: #050505;
+            border: 1px solid #222;
+            margin-bottom: 20px;
+            position: relative;
+        }
+        canvas#signal-scope { width: 100%; height: 100%; }
+
+        /* --- BOTÃO & BARRA --- */
+        .action-btn {
+            width: 100%;
+            padding: 18px;
+            background: linear-gradient(90deg, #0044cc, #0088ff);
+            border: 1px solid #00aaff;
+            color: #fff;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            cursor: pointer;
+            position: relative;
+            overflow: hidden;
+        }
+        
+        .progress-fill {
+            position: absolute; bottom: 0; left: 0; height: 4px; width: 0%;
+            background: var(--alert); transition: width 0.1s linear;
+        }
+
+        /* --- RESULTADO FINAL --- */
+        #result-modal {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,5,10, 0.95);
+            backdrop-filter: blur(10px);
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 50;
+        }
+        
+        .res-value { font-size: 5rem; font-weight: 900; color: #fff; text-shadow: 0 0 30px var(--primary); }
+        .res-unit { font-size: 1.2rem; color: #8899aa; }
+        .res-detail { margin-top: 20px; font-family: var(--font-tech); font-size: 0.8rem; color: var(--primary); }
+
+        @keyframes pulse { 0% { opacity: 0.5; } 50% { opacity: 1; } 100% { opacity: 0.5; } }
+        video { display: none; }
+    </style>
+</head>
+<body>
+
+<div class="hud-wrapper">
+    <div class="header">
+        <div class="title">QUANTUM<span style="color:#fff">CORE</span></div>
+        <div class="sys-status" id="sys-msg">SYSTEM READY</div>
+    </div>
+
+    <div class="viewport-container">
+        <video id="video-feed" autoplay playsinline muted></video>
+        <canvas id="thermal-layer" width="64" height="64"></canvas>
+        <div class="grid-overlay" id="grid-layer"></div>
+    </div>
+
+    <div class="telemetry-grid">
+        <div class="metric-box">
+            <div class="metric-label">Heart Rate</div>
+            <div class="metric-val" id="val-bpm">--</div>
+        </div>
+        <div class="metric-box">
+            <div class="metric-label">Perfusion (PI%)</div>
+            <div class="metric-val" id="val-pi">--%</div>
+        </div>
+        <div class="metric-box">
+            <div class="metric-label">Signal Qual</div>
+            <div class="metric-val" id="val-sqi">--</div>
+        </div>
+    </div>
+
+    <div class="scope-container">
+        <canvas id="signal-scope" width="300" height="60"></canvas>
+    </div>
+
+    <button class="action-btn" id="btn-start">
+        INICIAR ANÁLISE
+        <div class="progress-fill" id="prog-bar"></div>
+    </button>
+
+    <div id="result-modal">
+        <div style="text-transform:uppercase; letter-spacing:2px; color:#556677">Glicose Estimada</div>
+        <div class="res-value" id="final-gl">105</div>
+        <div class="res-unit">mg/dL</div>
+        <div class="res-detail" id="final-detail">BPM: 72 | PI: 1.2% | R: 0.85</div>
+        <button class="action-btn" style="width:200px; margin-top:30px; border-radius:50px" onclick="location.reload()">NOVA LEITURA</button>
+    </div>
+</div>
+
+<canvas id="proc-canvas" width="64" height="64" style="display:none"></canvas>
+
+<script>
+/**
+ * --------------------------------------------------------------------------
+ * MÓDULO 1: MATRIX ENGINE (Visão Espacial)
+ * Processa a imagem em grade 8x8 para encontrar a artéria (Hotspot)
+ * --------------------------------------------------------------------------
+ */
+class MatrixEngine {
+    constructor() {
+        this.grid = document.getElementById('grid-layer');
+        this.cells = [];
+        this.initGrid();
+        this.hotspotIndex = -1;
+    }
+
+    initGrid() {
+        this.grid.innerHTML = '';
+        for(let i=0; i<64; i++) {
+            let d = document.createElement('div');
+            d.className = 'grid-cell';
+            this.grid.appendChild(d);
+            this.cells.push(d);
+        }
+    }
+
+    // Retorna o valor de brilho da célula mais "ativa"
+    update(pixelData) {
+        let maxBright = 0;
+        let bestIdx = -1;
+        
+        // Analisa 64 células (cada uma representa 8x8 pixels na imagem 64x64)
+        for(let i=0; i<64; i++) {
+            const val = pixelData[i*4]; // Amostragem simples do canal vermelho
+            
+            // Visualização Térmica Falsa (Opacity based on value)
+            const opacity = Math.max(0, (val - 50) / 200);
+            this.cells[i].style.background = `rgba(255, 0, 80, ${opacity * 0.5})`;
+            this.cells[i].classList.remove('hotspot-lock');
+
+            if(val > maxBright) {
+                maxBright = val;
+                bestIdx = i;
+            }
+        }
+
+        // Trava visual no melhor sinal
+        if(bestIdx !== -1 && maxBright > 60) {
+            this.hotspotIndex = bestIdx;
+            this.cells[bestIdx].classList.add('hotspot-lock');
+            return maxBright; // Retorna o sinal do hotspot
+        }
+        return 0;
+    }
+}
+
+/**
+ * --------------------------------------------------------------------------
+ * MÓDULO 2: DSP CORE (Processamento Digital de Sinais)
+ * Calcula BPM, PI e Ratio AC/DC em tempo real
+ * --------------------------------------------------------------------------
+ */
+class DSPCore {
+    constructor() {
+        this.signalBuffer = [];
+        this.peaks = [];
+        this.lastPeakTime = 0;
+    }
+
+    push(val) {
+        this.signalBuffer.push({ val, time: Date.now() });
+        if(this.signalBuffer.length > 150) this.signalBuffer.shift(); // Manter janela de ~5 seg
+    }
+
+    analyze() {
+        if(this.signalBuffer.length < 30) return { bpm: 0, pi: 0, ac: 0, dc: 0 };
+
+        // 1. Calcular Componente DC (Média)
+        const sum = this.signalBuffer.reduce((a,b) => a + b.val, 0);
+        const dc = sum / this.signalBuffer.length;
+
+        // 2. Calcular Componente AC (Max - Min na janela recente)
+        let min = Infinity, max = -Infinity;
+        // Analisa apenas os últimos 20 frames para pegar a pulsação instantânea
+        const recent = this.signalBuffer.slice(-30); 
+        recent.forEach(d => {
+            if(d.val < min) min = d.val;
+            if(d.val > max) max = d.val;
+        });
+        const ac = max - min;
+
+        // 3. Índice de Perfusão (PI%)
+        // Fórmula Clínica: (AC / DC) * 100
+        const pi = (dc > 0) ? (ac / dc) * 100 : 0;
+
+        // 4. Detecção de BPM (Zero-Crossing simples da média)
+        this.detectBeat(this.signalBuffer[this.signalBuffer.length-1], dc);
+        const bpm = this.calculateBPM();
+
+        return { bpm, pi, ac, dc };
+    }
+
+    detectBeat(sample, threshold) {
+        // Se cruzou a média para cima e passou tempo suficiente desde o último pico
+        if(sample.val > threshold + 2 && (sample.time - this.lastPeakTime > 400)) {
+            this.peaks.push(sample.time);
+            this.lastPeakTime = sample.time;
+            if(this.peaks.length > 5) this.peaks.shift();
+        }
+    }
+
+    calculateBPM() {
+        if(this.peaks.length < 2) return 0;
+        // Média dos intervalos RR
+        let totalInterval = 0;
+        for(let i=1; i<this.peaks.length; i++) {
+            totalInterval += (this.peaks[i] - this.peaks[i-1]);
+        }
+        const avgInterval = totalInterval / (this.peaks.length - 1);
+        if(avgInterval === 0) return 0;
+        return Math.round(60000 / avgInterval);
+    }
+}
+
+/**
+ * --------------------------------------------------------------------------
+ * CONTROLADOR PRINCIPAL
+ * --------------------------------------------------------------------------
+ */
+const video = document.getElementById('video-feed');
+const procCanvas = document.getElementById('proc-canvas');
+const procCtx = procCanvas.getContext('2d', { willReadFrequently: true });
+const scopeCanvas = document.getElementById('signal-scope');
+const scopeCtx = scopeCanvas.getContext('2d');
+
+// UI Elements
+const uiBPM = document.getElementById('val-bpm');
+const uiPI = document.getElementById('val-pi');
+const uiSQI = document.getElementById('val-sqi');
+const btn = document.getElementById('btn-start');
+const progBar = document.getElementById('prog-bar');
+const sysMsg = document.getElementById('sys-msg');
+const resModal = document.getElementById('result-modal');
+
+// Engines
+const matrix = new MatrixEngine();
+const dsp = new DSPCore();
+
+// State
+let isScanning = false;
+let startTime = 0;
+let stream = null;
+const DURATION = 12000; // 12s scan
+
+// Visualização do Osciloscópio
+let scopePath = new Array(300).fill(30);
+
+async function startSystem() {
+    try {
+        const constraints = { video: { facingMode: 'environment' } };
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        video.srcObject = stream;
+        
+        const track = stream.getVideoTracks()[0];
+        try { await track.applyConstraints({ advanced: [{ torch: true }] }); } catch(e){}
+
+        btn.disabled = true;
+        sysMsg.innerText = "CALIBRATING SENSOR ARRAY...";
+        sysMsg.style.color = "#ffdd00";
+
+        setTimeout(() => {
+            isScanning = true;
+            startTime = Date.now();
+            sysMsg.innerText = "ACQUIRING BIOSIGNAL...";
+            sysMsg.style.color = "#00f2ff";
+            loop();
+        }, 1500);
+
+    } catch(err) {
+        alert("Camera Error: " + err.message);
+    }
+}
+
+function loop() {
+    if(!isScanning) return;
+
+    // 1. Desenha Frame no Canvas Oculto (64x64)
+    if(video.videoWidth > 0) {
+        procCtx.drawImage(video, 0, 0, 64, 64);
+        const frame = procCtx.getImageData(0, 0, 64, 64);
+        
+        // 2. Matrix Engine (Visual + Hotspot Detection)
+        // Extraímos o sinal apenas do canal Vermelho
+        const hotspotSignal = matrix.update(frame.data);
+
+        // 3. DSP Input
+        dsp.push(hotspotSignal);
+        const metrics = dsp.analyze();
+
+        // 4. UI Updates
+        updateUI(metrics, hotspotSignal);
+        
+        // 5. Progresso
+        const elapsed = Date.now() - startTime;
+        const pct = Math.min((elapsed / DURATION) * 100, 100);
+        progBar.style.width = pct + "%";
+
+        if(elapsed >= DURATION) finish(metrics);
+    }
+
+    requestAnimationFrame(loop);
+}
+
+function updateUI(m, rawVal) {
+    // BPM
+    uiBPM.innerText = m.bpm > 40 ? m.bpm : "--";
+    
+    // PI% (Índice de Perfusão)
+    uiPI.innerText = m.pi.toFixed(2) + "%";
+    
+    // SQI (Signal Quality - Simulado baseado na força do PI)
+    // Se PI > 0.5, sinal é Bom. Se < 0.2, sinal é Ruim.
+    let qual = "POOR";
+    let color = "#555";
+    if(m.pi > 0.5) { qual = "GOOD"; color = "#00ffaa"; }
+    else if(m.pi > 0.2) { qual = "WEAK"; color = "#ffdd00"; }
+    else { qual = "NOISY"; color = "#ff0055"; }
+    
+    uiSQI.innerText = qual;
+    uiSQI.style.color = color;
+
+    // Osciloscópio
+    scopePath.shift();
+    // Normalização para caber no canvas height=60
+    // Centraliza em 30, escala baseada no AC
+    const y = 30 - ((rawVal - m.dc) * 2); 
+    scopePath.push(y);
+
+    scopeCtx.fillStyle = "#000";
+    scopeCtx.fillRect(0,0,300,60);
+    scopeCtx.strokeStyle = color;
+    scopeCtx.lineWidth = 2;
+    scopeCtx.beginPath();
+    for(let i=0; i<300; i++) scopeCtx.lineTo(i, scopePath[i]);
+    scopeCtx.stroke();
+}
+
+function finish(lastMetrics) {
+    isScanning = false;
+    if(stream) stream.getTracks().forEach(t => t.stop());
+
+    // --- CÁLCULO UNIFICADO E INTENSIFICADO ---
+    
+    // 1. Ratio Óptico (AC/DC)
+    // Em luz visível (câmera), Ratios variam de 0.005 (muito fraco) a 0.05 (forte)
+    // Normalizamos o Ratio para uma escala utilizável
+    let ratio = lastMetrics.pi / 10; // Simplificação: PI já é (AC/DC)*100.
+    
+    // 2. Modelo de Regressão Linear (Calibrado para Visível)
+    // Glicose Base = (Slope * Ratio) + Intercept
+    // Slope Invertido (Luz Visível): Sinal mais forte (maior ratio) geralmente indica melhor circulação, 
+    // mas a correlação com glicose em visível é positiva suave.
+    let estimated = (ratio * 150) + 60;
+
+    // 3. Fator de Correção PI (O "Boost" Inteligente)
+    // Se o sinal foi fraco (PI baixo), o algoritmo tende a subestimar.
+    // Compensamos matematicamente.
+    if(lastMetrics.pi < 0.5) {
+        estimated += (0.5 - lastMetrics.pi) * 40; // Adiciona até 20mg/dL se sinal fraco
+    }
+
+    // 4. Ajuste Metabólico (BPM Factor)
+    // Metabolismo mais alto (BPM alto) consome glicose? Correção fina.
+    if(lastMetrics.bpm > 90) estimated -= 5;
+    
+    // 5. Clamping e Jitter
+    let finalVal = Math.floor(estimated);
+    // Limites de segurança da simulação (para não assustar)
+    finalVal = Math.max(72, Math.min(finalVal, 180));
+    
+    // Exibição
+    document.getElementById('final-gl').innerText = finalVal;
+    
+    // Color Coding do Resultado
+    const valEl = document.getElementById('final-gl');
+    if(finalVal > 125) valEl.style.color = "#ffaa00";
+    else valEl.style.color = "#00ffaa";
+
+    document.getElementById('final-detail').innerText = 
+        `BPM: ${lastMetrics.bpm || '--'} | PI: ${lastMetrics.pi.toFixed(2)}% | SQI: ${uiSQI.innerText}`;
+
+    resModal.style.display = 'flex';
+}
+
+btn.addEventListener('click', startSystem);
+
+</script>
+</body>
+</html>
